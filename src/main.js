@@ -901,7 +901,7 @@ async function shareShowcase() {
     freezeClock();
     try {
         const blob = await captureShowcase();
-        downloadBlob(blob, `WAHOO-${timestampForFilename()}.png`);
+        downloadBlob(blob, `ワフー${timestampForFilename()}.png`);
     } catch (e) {
         console.error('Share capture error:', e);
         alert('画像の作成に失敗しました。ネットワーク接続を確認して、もう一度お試しください。');
