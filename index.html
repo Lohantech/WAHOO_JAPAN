@@ -1,0 +1,169 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover">
+    <title>WAHOO! Japan</title>
+    <link rel="icon" type="image/png" href="gazo/favicon.png">
+    <link rel="preconnect" href="https://fonts.googleapis.com">
+    <link href="https://fonts.googleapis.com/css2?family=Outfit:wght@300;400;600;700&family=Noto+Sans+JP:wght@300;400;700&display=swap" rel="stylesheet">
+    <link rel="canonical" href="https://hiroba.japan-vi.be/index">
+    <link rel="stylesheet" href="style.css?v=8">
+</head>
+<body>
+
+<header>
+  <!-- Navigation bar container -->
+  <div id="nav-bar">
+    <div class="nav-branding">
+      <a href="index.html" id="nav-logo">
+        <img src="gazo/logo.png" alt="Wahoo! Japan" id="logo"
+          onerror="this.style.display='none';document.getElementById('logo-fallback').style.display='flex'">
+        <div id="logo-fallback">W!</div>
+      </a>
+
+    <!-- Date and time display -->
+    <div id="nav-datetime">
+      <div id="nav-time">00:00</div>
+      <div id="nav-date"></div>
+    </div>
+  </div>
+</header>
+
+<main>
+    <!-- Board screen (the only screen: no account, everything is stored locally) -->
+    <section id="boardScreen" class="screen active">
+        <!-- Theme & Wallpaper Controls -->
+        <div class="theme-bar">
+            <span>🎨テーマ:</span>
+            <button class="theme-btn theme-pink" onclick="App.setTheme('theme-pastel-pink')" title="Pastel Pink"></button>
+            <button class="theme-btn theme-blue" onclick="App.setTheme('theme-sky-blue')" title="Sky Blue"></button>
+            <button class="theme-btn theme-y2k" onclick="App.setTheme('theme-y2k-gradient')" title="Y2K Gradient"></button>
+
+            <div id="customThemeContainer" style="display: flex; gap: 8px; align-items: center;"></div>
+            <button class="btn-color-picker" onclick="App.openColorWheelModal()" title="カスタムカラー作成">🌈カラーを作成</button>
+            <button class="btn-clock-toggle" id="clockToggleBtn" onclick="App.toggleClock()" aria-pressed="false" title="日付と時刻の表示">🕒 日時: OFF</button>
+            <button class="btn-toggle-delete" id="toggleDeleteBtn" onclick="App.toggleDeleteCircleMode()" title="削除モード">🗑️</button>
+        </div>
+
+        <!-- Wallpaper File Upload Button -->
+        <div class="board-controls-wallpaper" style="margin-bottom: 12px; text-align: center;">
+            <label for="wallFile" class="btn btn-love" style="cursor: pointer;">
+                💖背景画像を追加
+            </label>
+            <input type="file" id="wallFile" accept="image/*" style="display: none;" onchange="App.setCustomWallpaper()">
+        </div>
+
+        <!-- Add Widget Button -->
+        <div class="board-controls" id="boardControls">
+            <button class="btn btn-green" id="addCardBtn" onclick="App.openCardModal()">＋ ウィジェット追加</button>
+        </div>
+
+        <!-- Share button, right above the showcase -->
+        <div class="board-controls" id="shareControls">
+            <button class="btn btn-kawaii" id="shareBtn" onclick="App.shareShowcase()">📥 画像をダウンロード</button>
+        </div>
+
+        <!-- Smartphone Wrapper (Keeps identical fixed proportions across PC, iPad, and Mobile) -->
+        <div class="phone-wrapper">
+            <div class="smartphone-container theme-pastel-pink" id="smartphoneContainer">
+                <div class="corkboard-container" id="corkboard">
+                    <!-- Date & time shown in the top right corner of the showcase (optional) -->
+                    <div class="phone-clock" id="phoneClock" hidden>
+                        <div id="phone-time">00:00</div>
+                        <div id="phone-date"></div>
+                    </div>
+                </div>
+            </div>
+        </div>
+    </section>
+</main>
+
+<!-- Modals -->
+<div class="modal-overlay" id="cardModal">
+    <div class="modal-content">
+        <div class="modal-title">新しいウィジェットを追加</div>
+        <form onsubmit="App.handleSaveCard(event)">
+            <div class="form-group">
+                <label for="cardText">メッセージ・文字（任意）</label>
+                <textarea id="cardText" class="form-control" rows="4" placeholder="メモやメッセージを入力してください（https://… はタップできるリンクになります）"></textarea>
+            </div>
+            <div class="modal-group">
+                <label>画像をアップロード</label>
+                <div class="file-upload-wrapper">
+                    <label for="cardImageFile" class="file-upload-btn">画像を選択＝＞</label>
+                    <span id="fileNameDisplay" class="file-name-display">選択されていません</span>
+                    <input type="file" id="cardImageFile" accept="image/*" onchange="document.getElementById('fileNameDisplay').textContent = this.files[0] ? this.files[0].name : '選択されていません'">
+                </div>
+            </div>
+            <div class="modal-buttons">
+                <button type="button" class="btn btn-secondary" onclick="App.closeCardModal()">キャンセル</button>
+                <button type="submit" class="btn btn-green" id="cardSubmitBtn">追加する</button>
+            </div>
+        </form>
+    </div>
+</div>
+
+<dialog id="colorPickerModal" class="custom-color-modal">
+    <div class="modal-content-custom">
+        <h3 style="margin-bottom: 10px; font-size: 15px;">背景カラーの作成</h3>
+        <div class="color-mode-toggle">
+            <label><input type="radio" name="colorMode" value="single" checked onchange="App.changeColorMode('single')"> 単色</label>
+            <label><input type="radio" name="colorMode" value="gradient2" onchange="App.changeColorMode('gradient2')"> 2色グラデ</label>
+            <label><input type="radio" name="colorMode" value="gradient3" onchange="App.changeColorMode('gradient3')"> 3色グラデ</label>
+        </div>
+
+        <div style="display: flex; gap: 8px; justify-content: center; flex-wrap: wrap;">
+            <div class="wheel-container">
+                <p style="font-size: 11px; margin-bottom: 2px;">色 1</p>
+                <canvas id="colorWheel1" width="105" height="105"></canvas>
+            </div>
+            <div class="wheel-container" id="wheelGroup2" style="display: none;">
+                <p style="font-size: 11px; margin-bottom: 2px;">色 2</p>
+                <canvas id="colorWheel2" width="105" height="105"></canvas>
+            </div>
+            <div class="wheel-container" id="wheelGroup3" style="display: none;">
+                <p style="font-size: 11px; margin-bottom: 2px;">色 3</p>
+                <canvas id="colorWheel3" width="105" height="105"></canvas>
+            </div>
+        </div>
+
+        <div id="angleGroup" style="display: none; margin-top: 6px;">
+            <label style="font-size: 11px;">方向: </label>
+            <select id="gradientAngle" style="padding: 2px 6px; font-size: 11px;" onchange="App.updatePreviewBox()">
+                <option value="135deg">斜め (135°)</option>
+                <option value="180deg">上から下 (180°)</option>
+                <option value="90deg">左から右 (90°)</option>
+            </select>
+        </div>
+
+        <div style="margin-top: 8px; text-align: left;">
+            <label style="font-size: 11px;">透明度: <span id="opacityVal">100%</span></label>
+            <input type="range" id="colorOpacity" min="0.1" max="1" step="0.05" value="1" style="width: 100%;" oninput="App.updatePreviewBox(); document.getElementById('opacityVal').textContent = Math.round(this.value * 100) + '%'">
+        </div>
+
+        <div id="colorPreviewBox" class="color-preview-box"></div>
+
+        <div class="modal-buttons" style="margin-top: 12px;">
+            <button type="button" class="btn btn-secondary" onclick="App.closeColorWheelModal()">キャンセル</button>
+            <button type="button" class="btn btn-green" onclick="App.saveCustomColorCircle()">保存する</button>
+        </div>
+    </div>
+</dialog>
+
+<footer id="footer">
+    <span id="f-left">2026 © WAHOO! Japan — あなたの個人データを一切取得しないことで、あなたのプライバシーを尊重します。私のクリエイターサイト：</span>
+    <a href="https://japan-vi.be" id="f-right">ロアン1/2</a>
+</footer>
+
+<!-- Import / export of the showcase (replaces the old account buttons) -->
+<p class="local-note">💡 データはこの端末のブラウザ内に保存されます。バックアップや引っ越しにはエクスポートをご利用ください。</p>
+<div class="account" id="dataActions">
+    <button class="btn btn-blue" onclick="App.exportJson()">📤 エクスポート (JSON)</button>
+    <button class="btn btn-green" onclick="document.getElementById('importFile').click()">📥 インポート (JSON)</button>
+    <input type="file" id="importFile" accept="application/json,.json" style="display: none;" onchange="App.importJson(event)">
+</div>
+
+<script src="./src/main.js"></script>
+</body>
+</html>
