@@ -1,4 +1,4 @@
-/* Script unique (aucun module, fonctionne aussi en ouvrant index.html directement) */
+/* Single script (no modules): also works when index.html is opened directly */
 (function () {
 'use strict';
 
@@ -7,13 +7,12 @@ const state = {
     cards: [],
     background: 'theme-pastel-pink',   // theme name, image (data URI / URL), color or gradient
     customWallpapers: [],
-    clockEnabled: false,                // date & time shown on the showcase
-    clockFrozen: false,                 // true while the share window is open
+    clockEnabled: false,
+    clockFrozen: false,
     draggedCardId: null,
     dragOffset: { x: 0, y: 0 },
     isDeleteCircleMode: false
 };
-
 
 /* ---- util ---- */
 function escapeHtml(str) {
@@ -57,8 +56,6 @@ function newId() {
     return 'c' + Date.now().toString(36) + Math.random().toString(36).slice(2, 8);
 }
 
-const KEEP_AS_IS_MAX = 1.5 * 1024 * 1024; // animated GIF / WebP kept untouched under 1.5 MB
-
 function readAsDataUrl(file) {
     return new Promise((resolve, reject) => {
         const reader = new FileReader();
@@ -68,56 +65,23 @@ function readAsDataUrl(file) {
     });
 }
 
-function loadImage(src) {
-    return new Promise((resolve, reject) => {
-        const img = new Image();
-        img.onload = () => resolve(img);
-        img.onerror = reject;
-        img.src = src;
-    });
-}
-
 /**
- * Converts an image file into a data URI that can live in localStorage.
- * - GIF / WebP up to 1.5 MB: kept as is (animation preserved)
- * - everything else: resized (max side = maxSize) and re-encoded
- * Returns null (after alerting) when the image cannot be used.
+ * Converts an image file into a data URI. NO size limit and NO resizing:
+ * the original file is kept as is (quality, animation, everything).
+ * Images are saved in IndexedDB (huge quota), not in localStorage (5 MB).
+ * Returns null (after alerting) when the file is not an image.
  */
-async function fileToDataUrl(file, maxSize = 800, quality = 0.85) {
+async function fileToDataUrl(file) {
     if (!file || !file.type.startsWith('image/')) {
         alert('画像ファイルを選択してください。');
         return null;
     }
-
-    const isAnimatedCandidate = file.type === 'image/gif' || file.type === 'image/webp';
-    if (isAnimatedCandidate && file.size <= KEEP_AS_IS_MAX) {
-        return readAsDataUrl(file);
-    }
-    if (file.type === 'image/gif') {
-        alert('GIFは1.5MB以下のファイルを選んでください（端末内に保存するため）。');
-        return null;
-    }
-
-    const objectUrl = URL.createObjectURL(file);
     try {
-        const img = await loadImage(objectUrl);
-        const ratio = Math.min(1, maxSize / Math.max(img.naturalWidth, img.naturalHeight));
-        const w = Math.max(1, Math.round(img.naturalWidth * ratio));
-        const h = Math.max(1, Math.round(img.naturalHeight * ratio));
-        const canvas = document.createElement('canvas');
-        canvas.width = w;
-        canvas.height = h;
-        canvas.getContext('2d').drawImage(img, 0, 0, w, h);
-
-        let data = canvas.toDataURL('image/webp', quality);
-        if (!data.startsWith('data:image/webp')) data = canvas.toDataURL('image/jpeg', quality);
-        return data;
+        return await readAsDataUrl(file);
     } catch (e) {
-        console.error('Image processing error:', e);
+        console.error('Image read error:', e);
         alert('画像を読み込めませんでした。');
         return null;
-    } finally {
-        URL.revokeObjectURL(objectUrl);
     }
 }
 
@@ -138,20 +102,22 @@ function timestampForFilename() {
     return `${d.getFullYear()}${p(d.getMonth() + 1)}${p(d.getDate())}-${p(d.getHours())}${p(d.getMinutes())}`;
 }
 
-
 /* ---- storage ---- */
 const STORAGE_KEY = 'WAHOO-Japan_v2';
 const MAX_STORED_WALLPAPERS = 10;
 
 const THEME_RE = /^theme-[\w-]+$/;
-const IMAGE_RE = /^(?:data:image\/[a-z0-9.+-]+;base64,[A-Za-z0-9+/=]+|https?:\/\/[^\s'"()\\]+)$/i;
+// Checked on the first characters only (images can be many MB: no regex over the whole string)
+function isImageValue(v) {
+    return typeof v === 'string'
+        && (/^data:image\/[a-z0-9.+-]+;base64,/i.test(v.slice(0, 80)) || /^https?:\/\/[^\s'"()\\]+$/i.test(v));
+}
 const COLOR_RE = /^(?:#[0-9a-f]{3,8}|(?:rgba?|hsla?|linear-gradient)\([\w\s.,()%#\-]*\))$/i;
 
 // A background value coming from a JSON file is only accepted in a known, harmless format.
 function isSafeBackground(value) {
     return typeof value === 'string'
-        && value.length < 8_000_000
-        && (THEME_RE.test(value) || COLOR_RE.test(value) || IMAGE_RE.test(value));
+        && (isImageValue(value) || THEME_RE.test(value) || COLOR_RE.test(value));
 }
 
 function buildExport() {
@@ -166,16 +132,95 @@ function buildExport() {
     };
 }
 
-// Returns true when the data was written to the browser storage.
-function saveAll() {
-    try {
-        localStorage.setItem(STORAGE_KEY, JSON.stringify(buildExport()));
-        return true;
-    } catch (e) {
-        console.warn('LocalStorage save failed:', e);
-        alert('端末の保存容量がいっぱいです。画像を減らすか、エクスポートでバックアップしてください。');
-        return false;
+/* IndexedDB: much bigger quota than localStorage (hundreds of MB, often GBs).
+   - 'meta'   : the board (cards, positions, theme...) with images replaced by references
+   - 'images' : every image, stored once, under its own key */
+const DB_NAME = 'WAHOO-Japan';
+const IMG_PREFIX = 'idb:';
+let dbPromise = null;
+const imageKeys = new Map();   // image data -> key already stored in IndexedDB
+let saveChain = Promise.resolve();
+
+function openDb() {
+    if (!dbPromise) {
+        dbPromise = new Promise((resolve, reject) => {
+            if (!window.indexedDB) { reject(new Error('IndexedDB not available')); return; }
+            const req = indexedDB.open(DB_NAME, 1);
+            req.onupgradeneeded = () => {
+                const db = req.result;
+                if (!db.objectStoreNames.contains('meta')) db.createObjectStore('meta');
+                if (!db.objectStoreNames.contains('images')) db.createObjectStore('images');
+            };
+            req.onsuccess = () => resolve(req.result);
+            req.onerror = () => reject(req.error);
+        });
     }
+    return dbPromise;
+}
+
+function idbRequest(store, mode, fn) {
+    return openDb().then((db) => new Promise((resolve, reject) => {
+        const tx = db.transaction(store, mode);
+        const req = fn(tx.objectStore(store));
+        tx.oncomplete = () => resolve(req ? req.result : undefined);
+        tx.onerror = () => reject(tx.error);
+        tx.onabort = () => reject(tx.error || new Error('transaction aborted'));
+    }));
+}
+
+function requestPersistentStorage() {
+    try {
+        if (navigator.storage && navigator.storage.persist) navigator.storage.persist();
+    } catch (e) { }
+}
+
+// Replaces every big image by a small reference, after storing it (once) in IndexedDB
+async function externalizeImage(value) {
+    if (typeof value !== 'string' || !value.startsWith('data:')) return value;
+    let key = imageKeys.get(value);
+    if (!key) {
+        key = newId();
+        await idbRequest('images', 'readwrite', (st) => st.put(value, key));
+        imageKeys.set(value, key);
+    }
+    return IMG_PREFIX + key;
+}
+
+async function doSave() {
+    const data = buildExport();
+    const cards = [];
+    for (const c of data.cards) cards.push({ ...c, imageUrl: await externalizeImage(c.imageUrl) });
+    const wallpapers = [];
+    for (const w of data.customWallpapers) wallpapers.push(await externalizeImage(w));
+    const meta = {
+        ...data,
+        cards,
+        customWallpapers: wallpapers,
+        background: await externalizeImage(data.background)
+    };
+    await idbRequest('meta', 'readwrite', (st) => st.put(meta, 'main'));
+
+        const used = new Set();
+    const collect = (v) => { if (typeof v === 'string' && v.startsWith(IMG_PREFIX)) used.add(v.slice(IMG_PREFIX.length)); };
+    cards.forEach((c) => collect(c.imageUrl));
+    wallpapers.forEach(collect);
+    collect(meta.background);
+    const allKeys = await idbRequest('images', 'readonly', (st) => st.getAllKeys());
+    const stale = allKeys.filter((k) => !used.has(k));
+    if (stale.length) {
+        await idbRequest('images', 'readwrite', (st) => { stale.forEach((k) => st.delete(k)); return null; });
+        for (const [val, key] of imageKeys) if (stale.includes(key)) imageKeys.delete(val);
+    }
+}
+
+// Returns a Promise<boolean>: true when the data was written to the device.
+function saveAll() {
+    saveChain = saveChain.then(doSave).then(() => true).catch((e) => {
+        console.warn('IndexedDB save failed:', e);
+        alert('保存できませんでした（端末の空き容量が足りない可能性があります）。エクスポートでバックアップしてください。');
+        return false;
+    });
+    return saveChain;
 }
 
 function clamp01(n, fallback) {
@@ -192,7 +237,7 @@ function applyData(d) {
         .map((c, i) => ({
             id: String(c.id || newId()).replace(/[^\w-]/g, '') || newId(),
             text: typeof c.text === 'string' ? c.text.slice(0, 2000) : '',
-            imageUrl: (typeof c.imageUrl === 'string' && IMAGE_RE.test(c.imageUrl)) ? c.imageUrl : '',
+            imageUrl: isImageValue(c.imageUrl) ? c.imageUrl : '',
             xp: clamp01(c.xp, (15 + (i * 15) % 180) / 400),
             yp: clamp01(c.yp, (25 + (i * 15) % 350) / 750)
         }))
@@ -207,15 +252,42 @@ function applyData(d) {
     return true;
 }
 
-function loadAll() {
-    try {
-        const raw = localStorage.getItem(STORAGE_KEY);
-        if (raw) applyData(JSON.parse(raw));
-    } catch (e) {
-        console.warn('LocalStorage load failed:', e);
+async function resolveImage(value) {
+    if (typeof value !== 'string' || !value.startsWith(IMG_PREFIX)) return value;
+    const key = value.slice(IMG_PREFIX.length);
+    const data = await idbRequest('images', 'readonly', (st) => st.get(key));
+    if (typeof data === 'string') {
+        imageKeys.set(data, key);
+        return data;
     }
+    return '';
 }
 
+async function loadAll() {
+    requestPersistentStorage();
+    try {
+        const meta = await idbRequest('meta', 'readonly', (st) => st.get('main'));
+        if (meta && Array.isArray(meta.cards)) {
+            for (const c of meta.cards) c.imageUrl = await resolveImage(c.imageUrl);
+            meta.customWallpapers = await Promise.all((meta.customWallpapers || []).map(resolveImage));
+            meta.background = await resolveImage(meta.background);
+            applyData(meta);
+            return;
+        }
+    } catch (e) {
+        console.warn('IndexedDB load failed:', e);
+    }
+
+    // Old version: data was in localStorage. Move it to IndexedDB once.
+    try {
+        const raw = localStorage.getItem(STORAGE_KEY);
+        if (raw && applyData(JSON.parse(raw))) {
+            if (await saveAll()) localStorage.removeItem(STORAGE_KEY);
+        }
+    } catch (e) {
+        console.warn('LocalStorage migration failed:', e);
+    }
+}
 
 /* ---- clock ---- */
 const TZ = 'Asia/Tokyo';
@@ -281,7 +353,7 @@ function toggleClock() {
 }
 
 function freezeClock() {
-    tick();                    // make sure the displayed value is current, then stop updating it
+    tick();
     state.clockFrozen = true;
 }
 
@@ -290,25 +362,18 @@ function unfreezeClock() {
     tick();
 }
 
-
 /* ---- wallpaper ---- */
 const MAX_WALLPAPERS = 10;
 const LIMIT_MESSAGE = '⚠️ 保存上限（最大10個）に達しています。\n新しい背景を追加するには、不要な円を削除してください。';
 
-// Selected colors (color wheel modal)
 let selectedColor1 = '#ffffff';
 let selectedColor2 = '#ffd3e2';
 let selectedColor3 = '#bce9ff';
-
-/* ========================================================
-   BACKGROUND
-   ======================================================== */
 
 function isImage(value) {
     return value.startsWith('http') || value.startsWith('data:');
 }
 
-// Visually applies a built-in theme class
 function applyTheme(themeName) {
     const container = document.getElementById('smartphoneContainer');
     if (container) {
@@ -317,7 +382,6 @@ function applyTheme(themeName) {
     }
 }
 
-// Visually applies an image (data URI / URL) or a CSS color / gradient
 function setCustomThemeUrl(urlOrGradient) {
     const container = document.getElementById('smartphoneContainer');
     if (!container) return;
@@ -331,7 +395,6 @@ function setCustomThemeUrl(urlOrGradient) {
     }
 }
 
-// Applies any background value: built-in theme name OR image / color / gradient
 function applyBackground(value) {
     if (typeof value === 'string' && value.startsWith('theme-')) {
         applyTheme(value);
@@ -349,10 +412,6 @@ function activate(value) {
 function setTheme(themeName) {
     activate(themeName);
 }
-
-/* ========================================================
-   CUSTOM WALLPAPER CIRCLES
-   ======================================================== */
 
 function toggleDeleteCircleMode() {
     state.isDeleteCircleMode = !state.isDeleteCircleMode;
@@ -403,7 +462,6 @@ function removeCustomWallpaper(index) {
     saveAll();
 }
 
-// Used at start-up and after an import: shows what is in the state
 function showSavedWallpaper() {
     state.isDeleteCircleMode = false;
     const deleteBtn = document.getElementById('toggleDeleteBtn');
@@ -412,10 +470,6 @@ function showSavedWallpaper() {
     applyBackground(state.background);
     renderCustomWallpaperCircles();
 }
-
-/* ========================================================
-   IMAGE WALLPAPER UPLOAD
-   ======================================================== */
 
 async function setCustomWallpaper() {
     const fileInput = document.getElementById('wallFile');
@@ -427,7 +481,7 @@ async function setCustomWallpaper() {
         return;
     }
 
-    const dataUrl = await fileToDataUrl(fileInput.files[0], 2400, 0.92);   // large wallpaper = sharp export
+    const dataUrl = await fileToDataUrl(fileInput.files[0]);
     fileInput.value = '';
     if (dataUrl === null) return;
 
@@ -435,8 +489,7 @@ async function setCustomWallpaper() {
     state.customWallpapers.push(dataUrl);
     state.background = dataUrl;
 
-    if (!saveAll()) {
-        // Storage full: undo
+    if (!(await saveAll())) {
         state.customWallpapers.pop();
         state.background = previousBackground;
         return;
@@ -444,10 +497,6 @@ async function setCustomWallpaper() {
     applyBackground(dataUrl);
     renderCustomWallpaperCircles();
 }
-
-/* ========================================================
-   COLOR WHEEL & GRADIENT LOGIC (real-time, up to 3 colors)
-   ======================================================== */
 
 function openColorWheelModal() {
     if (state.customWallpapers.length >= MAX_WALLPAPERS) {
@@ -482,7 +531,6 @@ function changeColorMode(mode) {
     updatePreviewBox();
 }
 
-// Draws a color wheel and wires Pointer Events for smooth desktop & mobile interaction
 function drawColorWheel(canvasId, onColorSelect) {
     const canvas = document.getElementById(canvasId);
     if (!canvas) return;
@@ -591,13 +639,11 @@ function saveCustomColorCircle() {
     closeColorWheelModal();
 }
 
-
 /* ---- cards ---- */
 const PADDING = 10;
 const CARD_WIDTH = 165;
 const CARD_HEIGHT = 100;
 
-// Reference size of the fake smartphone
 const REF_W = 400;
 const REF_H = 750;
 
@@ -617,7 +663,6 @@ function updateUnit() {
     corkboard.style.setProperty('--u', `${w / 100}px`);
 }
 
-// Places a card in % and keeps it inside the board (based on its real size)
 function placeCard(cardElem, xp, yp) {
     const corkboard = document.getElementById('corkboard');
     if (!corkboard) return { xp, yp };
@@ -653,7 +698,7 @@ async function handleSaveCard(e) {
     try {
         let imageUrl = '';
         if (imageFile) {
-            imageUrl = await fileToDataUrl(imageFile, 800);
+            imageUrl = await fileToDataUrl(imageFile);
             if (imageUrl === null) return;
         }
 
@@ -663,8 +708,8 @@ async function handleSaveCard(e) {
         const newCard = { id: newId(), text, imageUrl, xp: defaultXp, yp: defaultYp };
         state.cards.push(newCard);
 
-        if (!saveAll()) {
-            state.cards.pop();   // not saved (storage full): do not keep it on screen either
+        if (!(await saveAll())) {
+            state.cards.pop();
             return;
         }
         renderBoard();
@@ -686,7 +731,6 @@ function renderBoard() {
     if (!corkboard) return;
 
     updateUnit();
-    // Only the cards are rebuilt: the date/time widget stays in place
     corkboard.querySelectorAll('.postit-card').forEach((n) => n.remove());
 
     state.cards.forEach((card) => {
@@ -718,7 +762,6 @@ function renderBoard() {
     });
 }
 
-// Re-places the cards when the board size changes (rotation, window resize)
 function observeBoardSize() {
     const corkboard = document.getElementById('corkboard');
     if (!corkboard || !window.ResizeObserver) {
@@ -805,7 +848,6 @@ function handleDragEnd() {
     }
 }
 
-
 /* ---- share ---- */
 const HTML2CANVAS_URL = 'https://cdnjs.cloudflare.com/ajax/libs/html2canvas/1.4.1/html2canvas.min.js';
 
@@ -824,7 +866,6 @@ function loadHtml2Canvas() {
 
 const EXPORT_WIDTH = 1600;   // width of the downloaded image, in pixels (height follows: 3000)
 
-// Loads the wallpaper image, or returns null (no image background, or it cannot be loaded)
 function loadWallpaperImage(value) {
     if (!value || !isImage(value)) return Promise.resolve(null);
     return new Promise((resolve) => {
@@ -850,7 +891,7 @@ function drawOnWallpaper(img, content) {
     const w = img.naturalWidth * ratio;
     const h = img.naturalHeight * ratio;
     ctx.drawImage(img, (out.width - w) / 2, (out.height - h) / 2, w, h);
-    ctx.drawImage(content, 0, 0);   // widgets, date & time on top
+    ctx.drawImage(content, 0, 0);
     return out;
 }
 
@@ -872,7 +913,7 @@ async function captureShowcase() {
                 phone.classList.add('is-export');   // keeps the original clock position in the image
                 phone.style.boxShadow = 'none';
                 phone.style.borderRadius = '0';
-                if (wallpaper) phone.style.background = 'transparent';   // drawn separately
+                if (wallpaper) phone.style.background = 'transparent';
             }
             doc.querySelectorAll('.delete-btn').forEach((b) => b.remove());
         }
@@ -915,9 +956,7 @@ async function shareShowcase() {
     }
 }
 
-
 /* ---- data ---- */
-const MAX_IMPORT_BYTES = 40 * 1024 * 1024;
 
 function exportJson() {
     const json = JSON.stringify(buildExport(), null, 2);
@@ -928,13 +967,8 @@ function exportJson() {
 async function importJson(e) {
     const input = e.target;
     const file = input.files && input.files[0];
-    input.value = '';   // allows choosing the same file again later
+    input.value = '';
     if (!file) return;
-
-    if (file.size > MAX_IMPORT_BYTES) {
-        alert('ファイルが大きすぎます。');
-        return;
-    }
 
     let data;
     try {
@@ -952,22 +986,20 @@ async function importJson(e) {
     if (!confirm('現在のWAHOO!の内容は、読み込んだデータで置き換えられます。よろしいですか？')) return;
 
     applyData(data);
-    saveAll();
+    await saveAll();
     showSavedWallpaper();
     applyClockVisibility();
     renderBoard();
     alert('インポートが完了しました。');
 }
 
-
 /* ---- main ---- */
 const App = {
-    init() {
+    async init() {
         this.bindEvents();
         initClock();
 
-        // Everything is stored in this browser: load it and show the showcase right away
-        loadAll();
+        await loadAll();
         showSavedWallpaper();
         applyClockVisibility();
         renderBoard();
@@ -987,7 +1019,6 @@ const App = {
         document.addEventListener('touchend', () => handleDragEnd());
     },
 
-    // Wallpaper & colors
     setTheme,
     setCustomWallpaper,
     toggleDeleteCircleMode,
@@ -997,23 +1028,18 @@ const App = {
     updatePreviewBox,
     saveCustomColorCircle,
 
-    // Widgets
     handleSaveCard,
     openCardModal,
     closeCardModal,
 
-    // Date & time on the showcase
     toggleClock,
 
-    // Share (direct image download)
     shareShowcase,
 
-    // Import / export
     exportJson,
     importJson
 };
 
-// Exposed globally for the onclick attributes in index.html
 window.App = App;
 
 window.addEventListener('DOMContentLoaded', () => {
