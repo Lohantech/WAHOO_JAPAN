@@ -79,7 +79,7 @@ export async function openShareModal() {
         $('shareImg').src = previewUrl;
         setBusy(false);
 
-        const file = new File([blob], 'hiroba.png', { type: 'image/png' });
+        const file = new File([blob], 'jihanki.png', { type: 'image/png' });
         if (!canShareFiles(file)) {
             $('nativeShareBtn').disabled = true;
             $('shareHint').textContent = 'この端末・ブラウザでは共有メニューを使えません。「写真を保存」から画像を保存して、SNSやメッセージで送ってください。';
@@ -106,12 +106,12 @@ export function closeShareModal() {
 
 export function saveShareImage() {
     if (!imageBlob) return;
-    downloadBlob(imageBlob, `hiroba-${timestampForFilename()}.png`);
+    downloadBlob(imageBlob, `jihanki-${timestampForFilename()}.png`);
 }
 
 export async function shareImage() {
     if (!imageBlob) return;
-    const file = new File([imageBlob], 'hiroba.png', { type: 'image/png' });
+    const file = new File([imageBlob], 'jihanki.png', { type: 'image/png' });
     if (!canShareFiles(file)) {
         alert('この端末では共有メニューを使えません。「写真を保存」をご利用ください。');
         return;
