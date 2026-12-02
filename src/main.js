@@ -895,15 +895,38 @@ function drawOnWallpaper(img, content) {
     return out;
 }
 
+// html2canvas stretches images that use object-fit: cover, so each widget image
+// is cropped here ("cover" + "center") at its on-screen size and swapped in the clone.
+function cropImageToCover(img, scale) {
+    const cw = img.clientWidth, ch = img.clientHeight;
+    const nw = img.naturalWidth, nh = img.naturalHeight;
+    if (!cw || !ch || !nw || !nh) return null;
+
+    const ratio = Math.max(cw / nw, ch / nh);
+    const srcW = cw / ratio, srcH = ch / ratio;
+    const out = document.createElement('canvas');
+    out.width = Math.max(1, Math.min(Math.round(cw * scale), nw));
+    out.height = Math.max(1, Math.round(out.width * ch / cw));
+    const ctx = out.getContext('2d');
+    ctx.imageSmoothingQuality = 'high';
+    ctx.drawImage(img, (nw - srcW) / 2, (nh - srcH) / 2, srcW, srcH, 0, 0, out.width, out.height);
+    try {
+        return out.toDataURL('image/png');
+    } catch (e) {
+        return null;
+    }
+}
+
 async function captureShowcase() {
     const html2canvas = await loadHtml2Canvas();
     if (document.fonts && document.fonts.ready) await document.fonts.ready;
 
     const target = document.getElementById('smartphoneContainer');
     const wallpaper = await loadWallpaperImage(state.background);
+    const scale = EXPORT_WIDTH / target.offsetWidth;
     const content = await html2canvas(target, {
         backgroundColor: null,
-        scale: EXPORT_WIDTH / target.offsetWidth,
+        scale,
         useCORS: true,
         logging: false,
         onclone: (doc) => {
@@ -916,6 +939,17 @@ async function captureShowcase() {
                 if (wallpaper) phone.style.background = 'transparent';
             }
             doc.querySelectorAll('.delete-btn').forEach((b) => b.remove());
+
+            doc.querySelectorAll('.postit-card').forEach((card) => {
+                const clone = card.querySelector('.postit-image');
+                const original = document.querySelector('.postit-card[data-id="' + card.dataset.id + '"] .postit-image');
+                if (!clone || !original) return;
+                const cropped = cropImageToCover(original, scale);
+                if (cropped) {
+                    clone.src = cropped;
+                    clone.style.objectFit = 'fill';
+                }
+            });
         }
     });
 
