@@ -940,16 +940,24 @@ async function captureShowcase() {
             }
             doc.querySelectorAll('.delete-btn').forEach((b) => b.remove());
 
+            // html2canvas reads the image size right after this callback: wait until
+            // every cropped image is loaded, otherwise it sees an empty image.
+            const loads = [];
             doc.querySelectorAll('.postit-card').forEach((card) => {
                 const clone = card.querySelector('.postit-image');
                 const original = document.querySelector('.postit-card[data-id="' + card.dataset.id + '"] .postit-image');
                 if (!clone || !original) return;
                 const cropped = cropImageToCover(original, scale);
-                if (cropped) {
-                    clone.src = cropped;
+                if (!cropped) return;
+                loads.push(new Promise((resolve) => {
+                    clone.onload = resolve;
+                    clone.onerror = resolve;
+                    clone.removeAttribute('onerror');
                     clone.style.objectFit = 'fill';
-                }
+                    clone.src = cropped;
+                }));
             });
+            return Promise.all(loads);
         }
     });
 
