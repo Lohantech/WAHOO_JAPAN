@@ -2,6 +2,8 @@
 (function () {
 'use strict';
 
+console.info('WAHOO main.js v14');
+
 /* ---- state ---- */
 const state = {
     cards: [],
@@ -849,20 +851,7 @@ function handleDragEnd() {
 }
 
 /* ---- share ---- */
-const HTML2CANVAS_URL = 'https://cdnjs.cloudflare.com/ajax/libs/html2canvas/1.4.1/html2canvas.min.js';
-
 let busy = false;
-
-function loadHtml2Canvas() {
-    if (window.html2canvas) return Promise.resolve(window.html2canvas);
-    return new Promise((resolve, reject) => {
-        const script = document.createElement('script');
-        script.src = HTML2CANVAS_URL;
-        script.onload = () => resolve(window.html2canvas);
-        script.onerror = () => reject(new Error('html2canvas could not be loaded'));
-        document.head.appendChild(script);
-    });
-}
 
 const EXPORT_WIDTH = 1600;   // width of the downloaded image, in pixels (height follows: 3000)
 
@@ -877,91 +866,240 @@ function loadWallpaperImage(value) {
     });
 }
 
-// html2canvas shrinks background images to the on-screen size (blurry result),
-// so the wallpaper is drawn here from the original image, like "cover" + "center".
-function drawOnWallpaper(img, content) {
-    const out = document.createElement('canvas');
-    out.width = content.width;
-    out.height = content.height;
-    const ctx = out.getContext('2d');
-    ctx.imageSmoothingEnabled = true;
-    ctx.imageSmoothingQuality = 'high';
+/* The image is drawn directly on a canvas, from the exact positions, sizes and styles
+   of the elements on screen. No screenshot library: what you see is what is exported. */
 
-    const ratio = Math.max(out.width / img.naturalWidth, out.height / img.naturalHeight);
-    const w = img.naturalWidth * ratio;
-    const h = img.naturalHeight * ratio;
-    ctx.drawImage(img, (out.width - w) / 2, (out.height - h) / 2, w, h);
-    ctx.drawImage(content, 0, 0);
-    return out;
+function addRoundRect(ctx, x, y, w, h, r) {
+    r = Math.max(0, Math.min(r, w / 2, h / 2));
+    if (ctx.roundRect) {
+        ctx.roundRect(x, y, w, h, r);
+        return;
+    }
+    ctx.moveTo(x + r, y);
+    ctx.arcTo(x + w, y, x + w, y + h, r);
+    ctx.arcTo(x + w, y + h, x, y + h, r);
+    ctx.arcTo(x, y + h, x, y, r);
+    ctx.arcTo(x, y, x + w, y, r);
+    ctx.closePath();
 }
 
-// html2canvas stretches images that use object-fit: cover, so each widget image
-// is cropped here ("cover" + "center") at its on-screen size and swapped in the clone.
-function cropImageToCover(img, scale) {
-    const cw = img.clientWidth, ch = img.clientHeight;
-    const nw = img.naturalWidth, nh = img.naturalHeight;
-    if (!cw || !ch || !nw || !nh) return null;
-
-    const ratio = Math.max(cw / nw, ch / nh);
-    const srcW = cw / ratio, srcH = ch / ratio;
-    const out = document.createElement('canvas');
-    out.width = Math.max(1, Math.min(Math.round(cw * scale), nw));
-    out.height = Math.max(1, Math.round(out.width * ch / cw));
-    const ctx = out.getContext('2d');
+// Draws an image like CSS "object-fit: cover" + "center" inside a box
+function drawCover(ctx, img, x, y, w, h) {
+    const ratio = Math.max(w / img.naturalWidth, h / img.naturalHeight);
+    const sw = w / ratio;
+    const sh = h / ratio;
+    ctx.imageSmoothingEnabled = true;
     ctx.imageSmoothingQuality = 'high';
-    ctx.drawImage(img, (nw - srcW) / 2, (nh - srcH) / 2, srcW, srcH, 0, 0, out.width, out.height);
-    try {
-        return out.toDataURL('image/png');
-    } catch (e) {
-        return null;
+    ctx.drawImage(img, (img.naturalWidth - sw) / 2, (img.naturalHeight - sh) / 2, sw, sh, x, y, w, h);
+}
+
+function splitTopLevel(str) {
+    const parts = [];
+    let depth = 0;
+    let current = '';
+    for (const ch of str) {
+        if (ch === '(') depth++;
+        if (ch === ')') depth--;
+        if (ch === ',' && depth === 0) {
+            parts.push(current.trim());
+            current = '';
+        } else {
+            current += ch;
+        }
+    }
+    if (current.trim()) parts.push(current.trim());
+    return parts;
+}
+
+// Paints the board background (theme, color or gradient) from its computed CSS
+function paintBackground(ctx, phone, w, h) {
+    const cs = getComputedStyle(phone);
+    const gradient = /^linear-gradient\((.*)\)$/s.exec(cs.backgroundImage);
+
+    if (gradient) {
+        const parts = splitTopLevel(gradient[1]);
+        let angle = 180;
+        const first = parts[0];
+        const deg = /^(-?[\d.]+)deg$/.exec(first);
+        const toDir = /^to (top|bottom|left|right)$/.exec(first);
+        if (deg) {
+            angle = parseFloat(deg[1]);
+            parts.shift();
+        } else if (toDir) {
+            angle = { top: 0, right: 90, bottom: 180, left: 270 }[toDir[1]];
+            parts.shift();
+        }
+
+        const rad = angle * Math.PI / 180;
+        const dx = Math.sin(rad);
+        const dy = -Math.cos(rad);
+        const len = Math.abs(w * dx) + Math.abs(h * dy);
+        const grad = ctx.createLinearGradient(
+            w / 2 - dx * len / 2, h / 2 - dy * len / 2,
+            w / 2 + dx * len / 2, h / 2 + dy * len / 2
+        );
+        parts.forEach((part, i) => {
+            const m = /^(.*?)(?:\s+(-?[\d.]+)%)?$/s.exec(part);
+            const pos = m[2] !== undefined ? parseFloat(m[2]) / 100 : (parts.length > 1 ? i / (parts.length - 1) : 0);
+            grad.addColorStop(Math.min(1, Math.max(0, pos)), m[1]);
+        });
+        ctx.fillStyle = grad;
+        ctx.fillRect(0, 0, w, h);
+    } else {
+        ctx.fillStyle = cs.backgroundColor;
+        ctx.fillRect(0, 0, w, h);
     }
 }
 
+const graphemeSplitter = (window.Intl && Intl.Segmenter) ? new Intl.Segmenter(undefined, { granularity: 'grapheme' }) : null;
+
+function splitGraphemes(str) {
+    if (graphemeSplitter) {
+        return Array.from(graphemeSplitter.segment(str), (g) => ({ text: g.segment, index: g.index }));
+    }
+    const out = [];
+    let index = 0;
+    for (const ch of str) {
+        out.push({ text: ch, index });
+        index += ch.length;
+    }
+    return out;
+}
+
+// Draws every character of the text inside `root` where the browser put it on screen,
+// so line breaks, spacing and fonts are identical to the page.
+function drawTextIn(ctx, root, origin, scale) {
+    const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+    const range = document.createRange();
+    let node;
+
+    while ((node = walker.nextNode())) {
+        const cs = getComputedStyle(node.parentElement);
+        const size = parseFloat(cs.fontSize) * scale;
+
+        ctx.font = `${cs.fontStyle} ${cs.fontWeight} ${size}px ${cs.fontFamily}`;
+        ctx.fillStyle = cs.color;
+        ctx.textAlign = 'left';
+        ctx.textBaseline = 'alphabetic';
+        const ascent = ctx.measureText('M').fontBoundingBoxAscent || size * 0.9;
+        const underline = cs.textDecorationLine.includes('underline');
+
+        const shadow = /^(rgba?\([^)]*\))\s+(-?[\d.]+)px\s+(-?[\d.]+)px\s+([\d.]+)px/.exec(cs.textShadow);
+        if (shadow) {
+            ctx.shadowColor = shadow[1];
+            ctx.shadowOffsetX = parseFloat(shadow[2]) * scale;
+            ctx.shadowOffsetY = parseFloat(shadow[3]) * scale;
+            ctx.shadowBlur = parseFloat(shadow[4]) * scale;
+        }
+
+        for (const g of splitGraphemes(node.data)) {
+            if (!/\S/.test(g.text)) continue;
+            range.setStart(node, g.index);
+            range.setEnd(node, g.index + g.text.length);
+            const rect = range.getClientRects()[0];
+            if (!rect || !rect.width) continue;
+
+            const x = (rect.left - origin.left) * scale;
+            const baseline = (rect.top - origin.top) * scale + ascent;
+            ctx.fillText(g.text, x, baseline);
+            if (underline) ctx.fillRect(x, baseline + size * 0.1, rect.width * scale, Math.max(1, size * 0.06));
+        }
+
+        ctx.shadowColor = 'transparent';
+        ctx.shadowBlur = 0;
+        ctx.shadowOffsetX = 0;
+        ctx.shadowOffsetY = 0;
+    }
+}
+
+function drawCard(ctx, card, origin, scale, W, H) {
+    const cs = getComputedStyle(card);
+    const r = card.getBoundingClientRect();
+    const x = (r.left - origin.left) * scale;
+    const y = (r.top - origin.top) * scale;
+    const w = r.width * scale;
+    const h = r.height * scale;
+    const radius = parseFloat(cs.borderTopLeftRadius) * scale;
+    const borderWidth = parseFloat(cs.borderTopWidth) * scale;
+
+    // Soft shadow, only outside of the card (like CSS box-shadow)
+    ctx.save();
+    ctx.beginPath();
+    ctx.rect(0, 0, W, H);
+    addRoundRect(ctx, x, y, w, h, radius);
+    ctx.clip('evenodd');
+    ctx.shadowColor = 'rgba(149, 157, 165, 0.2)';
+    ctx.shadowOffsetY = 8 * scale;
+    ctx.shadowBlur = 24 * scale;
+    ctx.fillStyle = '#000';
+    ctx.beginPath();
+    addRoundRect(ctx, x, y, w, h, radius);
+    ctx.fill();
+    ctx.restore();
+
+    ctx.beginPath();
+    addRoundRect(ctx, x, y, w, h, radius);
+    ctx.fillStyle = cs.backgroundColor;
+    ctx.fill();
+
+    if (borderWidth > 0) {
+        ctx.beginPath();
+        addRoundRect(ctx, x + borderWidth / 2, y + borderWidth / 2, w - borderWidth, h - borderWidth, radius - borderWidth / 2);
+        ctx.strokeStyle = cs.borderTopColor;
+        ctx.lineWidth = borderWidth;
+        ctx.stroke();
+    }
+
+    const img = card.querySelector('.postit-image');
+    if (img && img.complete && img.naturalWidth && getComputedStyle(img).display !== 'none') {
+        const ir = img.getBoundingClientRect();
+        const ix = (ir.left - origin.left) * scale;
+        const iy = (ir.top - origin.top) * scale;
+        ctx.save();
+        ctx.beginPath();
+        addRoundRect(ctx, ix, iy, ir.width * scale, ir.height * scale, parseFloat(getComputedStyle(img).borderTopLeftRadius) * scale);
+        ctx.clip();
+        drawCover(ctx, img, ix, iy, ir.width * scale, ir.height * scale);
+        ctx.restore();
+    }
+
+    const text = card.querySelector('.postit-text');
+    if (text) drawTextIn(ctx, text, origin, scale);
+}
+
+// Everything is measured and drawn in one synchronous pass, so the board cannot change in between.
+function renderShowcase(phone, wallpaper, scale) {
+    const W = Math.round(phone.offsetWidth * scale);
+    const H = Math.round(phone.offsetHeight * scale);
+    const canvas = document.createElement('canvas');
+    canvas.width = W;
+    canvas.height = H;
+    const ctx = canvas.getContext('2d');
+
+    // Same layout as the image has always had: the date & time ignore the fake phone frame
+    phone.classList.add('is-export');
+    try {
+        const origin = phone.getBoundingClientRect();
+
+        if (wallpaper) drawCover(ctx, wallpaper, 0, 0, W, H);
+        else paintBackground(ctx, phone, W, H);
+
+        phone.querySelectorAll('.postit-card').forEach((card) => drawCard(ctx, card, origin, scale, W, H));
+
+        const clock = document.getElementById('phoneClock');
+        if (clock && !clock.hidden) drawTextIn(ctx, clock, origin, scale);
+    } finally {
+        phone.classList.remove('is-export');
+    }
+    return canvas;
+}
+
 async function captureShowcase() {
-    const html2canvas = await loadHtml2Canvas();
     if (document.fonts && document.fonts.ready) await document.fonts.ready;
 
-    const target = document.getElementById('smartphoneContainer');
+    const phone = document.getElementById('smartphoneContainer');
     const wallpaper = await loadWallpaperImage(state.background);
-    const scale = EXPORT_WIDTH / target.offsetWidth;
-    const content = await html2canvas(target, {
-        backgroundColor: null,
-        scale,
-        useCORS: true,
-        logging: false,
-        onclone: (doc) => {
-            const phone = doc.getElementById('smartphoneContainer');
-            if (phone) {
-                // Image of the content only: no phone frame, no rounded corners
-                phone.classList.add('is-export');   // keeps the original clock position in the image
-                phone.style.boxShadow = 'none';
-                phone.style.borderRadius = '0';
-                if (wallpaper) phone.style.background = 'transparent';
-            }
-            doc.querySelectorAll('.delete-btn').forEach((b) => b.remove());
-
-            // html2canvas reads the image size right after this callback: wait until
-            // every cropped image is loaded, otherwise it sees an empty image.
-            const loads = [];
-            doc.querySelectorAll('.postit-card').forEach((card) => {
-                const clone = card.querySelector('.postit-image');
-                const original = document.querySelector('.postit-card[data-id="' + card.dataset.id + '"] .postit-image');
-                if (!clone || !original) return;
-                const cropped = cropImageToCover(original, scale);
-                if (!cropped) return;
-                loads.push(new Promise((resolve) => {
-                    clone.onload = resolve;
-                    clone.onerror = resolve;
-                    clone.removeAttribute('onerror');
-                    clone.style.objectFit = 'fill';
-                    clone.src = cropped;
-                }));
-            });
-            return Promise.all(loads);
-        }
-    });
-
-    const canvas = wallpaper ? drawOnWallpaper(wallpaper, content) : content;
+    const canvas = renderShowcase(phone, wallpaper, EXPORT_WIDTH / phone.offsetWidth);
 
     return new Promise((resolve, reject) => {
         canvas.toBlob((blob) => (blob ? resolve(blob) : reject(new Error('toBlob failed'))), 'image/png');
@@ -987,7 +1125,7 @@ async function shareShowcase() {
         downloadBlob(blob, `ワフー${timestampForFilename()}.png`);
     } catch (e) {
         console.error('Share capture error:', e);
-        alert('画像の作成に失敗しました。ネットワーク接続を確認して、もう一度お試しください。');
+        alert('画像の作成に失敗しました。もう一度お試しください。');
     } finally {
         unfreezeClock();
         if (btn) {
